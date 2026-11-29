@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Revit agent console (mock)</title>
+  <style>
+    :root { --bg: #0f141c; --card: #161d28; --line: #263142; --text: #e5e9f0; --muted: #8a96a8; --accent: #f97316; --ok: #22c55e; --bad: #ef4444;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--text); }
+    html, body { margin: 0; height: 100%; background: var(--bg); }
+    .app { display: grid; grid-template-columns: 1.4fr 1fr; grid-template-rows: auto 1fr; height: 100%; gap: 10px; padding: 10px; box-sizing: border-box; }
+    header { grid-column: 1 / 3; display: flex; align-items: center; gap: 14px; }
+    header h1 { font-size: 16px; margin: 0; } .muted { color: var(--muted); font-size: 13px; }
+    .pill { font-size: 12px; border: 1px solid var(--line); border-radius: 99px; padding: 3px 10px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+    .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+    svg { flex: 1; width: 100%; background: #f8fafc; }
+    .room { fill: #eef2f7; } .room.hl { fill: #ffedd5; } .rl { font: 600 0.42px ui-sans-serif, system-ui; fill: #64748b; text-anchor: middle; }
+    .wall { stroke: #1e293b; stroke-linecap: square; } .wall.hl { stroke: var(--accent); } .wall.flash { animation: flash 1.2s; }
+    .door { stroke: #f8fafc; stroke-width: .16; } .dl { font: 0.32px ui-sans-serif; fill: #0f766e; text-anchor: middle; }
+    @keyframes flash { 0%, 50% { stroke: var(--accent); } }
+    #log { overflow: auto; flex: 1; padding: 6px; font-size: 13px; }
+    .call { padding: 8px 10px; border-radius: 8px; border-left: 3px solid var(--ok); background: #111823; margin: 6px 0; }
+    .call.bad { border-color: var(--bad); } .call b { font-family: ui-monospace, Menlo, monospace; } .call .t { float: right; color: var(--muted); font-size: 12px; }
+    .call pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-all; color: var(--muted); font-size: 11.5px; }
+    .call .s { margin-top: 4px; }
+    .empty { color: var(--muted); padding: 20px; text-align: center; line-height: 1.5; }
+    code { background: #0b1017; padding: 1px 6px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>Revit agent console</h1><span class="pill">mock Revit · Level 1</span>
+      <span class="muted" id="status">connecting…</span>
+    </header>
+    <div class="card"><h2>Plan (updates live)</h2><svg id="plan" viewBox="-1 -15 26 16"></svg></div>
+    <div class="card"><h2>Agent calls</h2><div id="log"><div class="empty">Waiting for an agent.<br>Run <code>python3 demo.py --script</code>,
+      or connect Claude Code: <code>claude mcp add revit -- python3 agent/mcp_server.py</code></div></div></div>
+  </div>
+  <script>
+    const svg = document.getElementById("plan"), log = document.getElementById("log");
+    let lastWalls = new Set();
+    async function drawPlan() {
+      const p = await (await fetch("/plan")).json();
+      const ids = new Set(p.walls.map((w) => w.id));
+      const out = [];
+      for (const r of p.rooms) {
+        const pts = r.poly.map(([x, y]) => `${x},${-y}`).join(" ");
+        const cx = r.poly.reduce((s, q) => s + q[0], 0) / r.poly.length, cy = r.poly.reduce((s, q) => s + q[1], 0) / r.poly.length;
+        out.push(`<polygon class="room" points="${pts}"/><text class="rl" x="${cx}" y="${-cy}">${r.label}${r.dept ? " · " + r.dept : ""}</text>`);
+      }
+      for (const w of p.walls) {
+        const isNew = lastWalls.size && !lastWalls.has(w.id);
+        out.push(`<line class="wall ${isNew ? "flash" : ""}" x1="${w.a[0]}" y1="${-w.a[1]}" x2="${w.b[0]}" y2="${-w.b[1]}" stroke-width="${w.t}"><title>${w.id}${w.fire ? " · " + w.fire : ""}</title></line>`);
+      }
+      for (const d of p.doors) {
+        const [ux, uy] = d.u, [cx, cy] = d.c;
+        out.push(`<line class="door" x1="${cx - ux * .45}" y1="${-(cy - uy * .45)}" x2="${cx + ux * .45}" y2="${-(cy + uy * .45)}"/>`);
+        out.push(`<text class="dl" x="${cx + uy * .45}" y="${-(cy - ux * .45) + .5}">${d.mark}</text>`);
+      }
+      svg.innerHTML = out.join("");
+      lastWalls = ids;
+    }
+    const es = new EventSource("/events");
+    es.onopen = () => (document.getElementById("status").textContent = "connected");
+    es.onerror = () => (document.getElementById("status").textContent = "disconnected, retrying…");
+    es.onmessage = (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.kind === "model") return drawPlan();
+      if (m.kind !== "call") return;
+      log.querySelector(".empty")?.remove();
+      const div = document.createElement("div");
+      div.className = "call" + (m.ok ? "" : " bad");
+      const args = JSON.stringify(m.args);
+      div.innerHTML = `<span class="t">${m.time}${m.ms != null ? " · " + m.ms + " ms" : ""}</span><b></b><div class="s"></div>${args !== "{}" ? "<pre></pre>" : ""}`;
+      div.querySelector("b").textContent = m.call;
+      div.querySelector(".s").textContent = m.summary;
+      if (args !== "{}") div.querySelector("pre").textContent = args;
+      log.prepend(div);
+    };
+    drawPlan();
+  </script>
+</body>
+</html>
